@@ -76,7 +76,10 @@ class Biquge8tswCrawler(LegacyCrawler):
             ch.id = i + 1
             ch.volume = 1 + i // 100
 
-        self.volumes = [Volume(id=x, title="") for x in sorted(set(1 + i // 100 for i in range(len(self.chapters))))]
+        self.volumes = [
+            Volume(id=x, title="")
+            for x in sorted(set(1 + i // 100 for i in range(len(self.chapters))))
+        ]
         logger.info("Found %d chapters in %d volumes", len(self.chapters), len(self.volumes))
 
     def download_chapter_body(self, chapter):

@@ -112,6 +112,7 @@ uv run python -m lncrawl
 - **http**: HTTP client (handles web requests, session, caching, retries, Cloudflare support)
 - **sources**: Source crawler registry/discovery (loads all available crawlers, search/index)
 - **crawler**: The currently selected/active crawler instance (handles all scraping logic for a selected source)
+- **firecrawl**: Optional Firecrawl fallback scraper for Cloudflare/anti-bot chapter pages. It is enabled when `FIRECRAWL_API_KEY` is set or `crawler.firecrawl_fallback_enabled` is true.
 - **binder**: Output/binding manager (handles EPUB generation, invoking Calibre for conversions, text export)
 - **jobs**: Background job/task queue (for crawling, downloads, conversions)
 - **novels**: Novel library management (add/remove novels, metadata)
@@ -121,6 +122,21 @@ uv run python -m lncrawl
 All services are **lazily loaded** as properties of the context to optimize performance and resource use.
 
 For command-line tools, FastAPI server endpoints, and crawlers, you should always access shared services via `ctx` for consistency and compatibility.
+
+## Firecrawl Fallback Workflow
+
+Some Chinese sources, such as Cloudflare-protected chapter pages, may load metadata and chapter lists with the local crawler but fail on chapter body download. The project has an optional Firecrawl fallback for those cases.
+
+- Use `FIRECRAWL_API_KEY` from the environment; do not hard-code keys in source files or docs.
+- Before a large crawl, probe one or two chapter URLs:
+
+```bash
+uv run python scripts/manual/manual_firecrawl_probe.py "https://www.69shuba.com/txt/48273/32028706"
+```
+
+- If the probe returns a non-empty `body_length`, run the normal crawl command. `LegacyCrawler.download_chapter()` and `SoupTemplate.download_chapter()` will automatically call `ctx.firecrawl.scrape_chapter()` when local extraction returns an empty body or raises and Firecrawl is enabled.
+- Keep Firecrawl as a fallback, not the default crawler path. Prefer site-specific parsers for title, cover, author, catalog, and stable non-protected pages.
+- For batch crawls, test first 3 chapters before downloading all chapters to avoid wasting Firecrawl quota on blocked or malformed pages.
 
 ## Creating a New Source Crawler
 

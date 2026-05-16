@@ -140,6 +140,12 @@ class __AppContext__:
         return CrawlerService()
 
     @cached_property
+    def firecrawl(self):
+        from .services.firecrawl import FirecrawlService
+
+        return FirecrawlService()
+
+    @cached_property
     def binder(self):
         from .services.binder import BinderService
 

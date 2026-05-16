@@ -16,6 +16,7 @@ class IxdzsCrawler(LegacyCrawler):
     ]  # legacy / redirect domains
 
     def initialize(self) -> None:
+        self.scraper.verify = False  # SSL certificate issues
         self.cleaner.bad_css.add("p.abg")  # advertisement
 
     @staticmethod

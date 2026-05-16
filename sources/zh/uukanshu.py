@@ -16,6 +16,7 @@ class UukanshuOnline(LegacyCrawler):
     encoding = "gbk"
 
     def initialize(self):
+        self.scraper.verify = False  # SSL connection issues
         # the default lxml parser cannot handle the huge gbk encoded sites (fails after 4.3k chapters)
         self.parser = "html.parser"
 

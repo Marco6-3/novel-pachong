@@ -1,6 +1,7 @@
 from abc import abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Union
 
+from ..context import ctx
 from ..utils.event_lock import EventLock
 from .models import Chapter, Novel, SearchResult, Volume
 from .template import CrawlerTemplate
@@ -155,7 +156,19 @@ class LegacyCrawler(CrawlerTemplate):
             novel.chapters = self.chapters
 
     def download_chapter(self, chapter: Chapter) -> None:
-        chapter.body = self.download_chapter_body(chapter)
+        try:
+            chapter.body = self.download_chapter_body(chapter)
+        except Exception:
+            if not ctx.firecrawl.enabled:
+                raise
+            fallback_body = ctx.firecrawl.scrape_chapter(chapter.url, title=chapter.title)
+            if not fallback_body:
+                raise
+            chapter.body = fallback_body
+            return
+
+        if not chapter.body and ctx.firecrawl.enabled:
+            chapter.body = ctx.firecrawl.scrape_chapter(chapter.url, title=chapter.title)
 
     # ------------------------------------------------------------------------- #
     # Methods to implement in legacy crawler

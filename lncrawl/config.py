@@ -412,6 +412,64 @@ class CrawlerConfig(_Section):
         self._set("can_use_browser", v)
 
     @property
+    def firecrawl_fallback_enabled(self) -> bool:
+        """Firecrawl Fallback.
+
+        Use Firecrawl to scrape a chapter page when the normal crawler returns no body or fails.
+        Enabled automatically when `FIRECRAWL_API_KEY` is set, unless explicitly turned off.
+        """
+        config = self.root._data.setdefault(self.section, {})
+        if "firecrawl_fallback_enabled" in config:
+            return bool(config["firecrawl_fallback_enabled"])
+        return bool(os.getenv("FIRECRAWL_API_KEY") or config.get("firecrawl_api_key"))
+
+    @firecrawl_fallback_enabled.setter
+    def firecrawl_fallback_enabled(self, v: bool) -> None:
+        self._set("firecrawl_fallback_enabled", v)
+
+    @property
+    def firecrawl_api_key(self) -> Annotated[str, Sensitive]:
+        """Firecrawl API Key.
+
+        API key for Firecrawl. Prefer the `FIRECRAWL_API_KEY` environment variable so the key is
+        not written to the config file.
+        """
+        config = self.root._data.setdefault(self.section, {})
+        return str(config.get("firecrawl_api_key") or os.getenv("FIRECRAWL_API_KEY", ""))
+
+    @firecrawl_api_key.setter
+    def firecrawl_api_key(self, v: str) -> None:
+        self._set("firecrawl_api_key", v)
+
+    @property
+    def firecrawl_api_url(self) -> str:
+        """Firecrawl API URL.
+
+        Base URL for Firecrawl. Defaults to the hosted v2 API base.
+        """
+        config = self.root._data.setdefault(self.section, {})
+        return str(
+            config.get("firecrawl_api_url")
+            or os.getenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev")
+        )
+
+    @firecrawl_api_url.setter
+    def firecrawl_api_url(self, v: str) -> None:
+        self._set("firecrawl_api_url", v)
+
+    @property
+    def firecrawl_timeout(self) -> int:
+        """Firecrawl Timeout.
+
+        How long to wait for a single Firecrawl scrape request, in seconds.
+        """
+        return self._get("firecrawl_timeout", 90)
+
+    @firecrawl_timeout.setter
+    def firecrawl_timeout(self, v: int) -> None:
+        self._set("firecrawl_timeout", v)
+
+    @property
     def selenium_grid(self) -> str:
         """Selenium Grid URL.
 

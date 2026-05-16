@@ -11,6 +11,7 @@ class Xnunu(LegacyCrawler):
     base_url = ["https://www.xnunu.com/"]
 
     def initialize(self) -> None:
+        self.scraper.verify = False  # SSL connection issues
         # reminder to bookmark that's in every page at the start -> removed.
         self.cleaner.bad_tag_text_pairs["font"] = [
             "提示您：看后求收藏（",

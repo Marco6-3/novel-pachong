@@ -95,8 +95,6 @@ class CipherSuiteAdapter(HTTPAdapter):
         if hasattr(self.ssl_context, 'server_hostname') and self.ssl_context.server_hostname:
             kwargs['server_hostname'] = self.ssl_context.server_hostname
             self.ssl_context.check_hostname = False
-        else:
-            self.ssl_context.check_hostname = True
 
         return self.ssl_context.orig_wrap_socket(*args, **kwargs)
 
@@ -327,6 +325,8 @@ class CloudScraper(Session):
         if self.enable_stealth:
             kwargs = self.stealth_mode.apply_stealth_techniques(method, url, **kwargs)
 
+        self._sync_adapter_hostname_check(url, kwargs.get('verify', self.verify))
+
         # Track request metrics
         self.request_count += 1
         self.current_concurrent_requests += 1
@@ -415,6 +415,17 @@ class CloudScraper(Session):
                 self.current_concurrent_requests -= 1
     # ------------------------------------------------------------------------------- #
     # Session health monitoring and refresh methods
+    # ------------------------------------------------------------------------------- #
+
+    def _sync_adapter_hostname_check(self, url, verify):
+        adapter = self.get_adapter(url)
+        if not isinstance(adapter, CipherSuiteAdapter):
+            return
+        if getattr(adapter.ssl_context, 'server_hostname', None):
+            adapter.ssl_context.check_hostname = False
+        else:
+            adapter.ssl_context.check_hostname = verify is not False
+
     # ------------------------------------------------------------------------------- #
 
     def _should_refresh_session(self):

@@ -82,9 +82,21 @@ class SoupTemplate(CrawlerTemplate):
 
     def download_chapter(self, chapter: Chapter) -> None:
         url = self.build_chapter_url(chapter)
-        soup = self.scraper.get_soup(url)
-        body = soup.select_one(self.chapter_body_selector)
-        self.parse_chapter_body(body, chapter)
+        try:
+            soup = self.scraper.get_soup(url)
+            body = soup.select_one(self.chapter_body_selector)
+            self.parse_chapter_body(body, chapter)
+        except Exception:
+            if not ctx.firecrawl.enabled:
+                raise
+            fallback_body = ctx.firecrawl.scrape_chapter(url, title=chapter.title)
+            if not fallback_body:
+                raise
+            chapter.body = fallback_body
+            return
+
+        if not chapter.body and ctx.firecrawl.enabled:
+            chapter.body = ctx.firecrawl.scrape_chapter(url, title=chapter.title)
 
     # ------------------------------------------------------------------------- #
     # Parser methods for Search Results
