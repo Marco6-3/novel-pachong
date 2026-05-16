@@ -1,6 +1,7 @@
 import html
 import logging
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -9,6 +10,31 @@ from ..core.cleaner import TextCleaner
 from ..core.soup import PageSoup
 
 logger = logging.getLogger(__name__)
+
+# Regex patterns for noise lines in Firecrawl markdown output
+NOISE_PATTERNS: List[re.Pattern] = [
+    re.compile(r"^\s*[-*+]\s*\["),  # markdown list links: - [首页](...)
+    re.compile(r"^\s*[-*+]\s*$"),  # bare list markers
+    re.compile(r"^\s*!\["),  # images
+    re.compile(r"^\s*#{1,6}\s*\["),  # heading links: ### [首页](...)
+    re.compile(r"^\s*\[.*\]\(https?://"),  # standalone markdown links
+    re.compile(r"^https?://"),  # bare URLs
+    re.compile(r"^[小]?贴士[：:]"),  # tips
+    re.compile(r"^Copyright"),  # copyright footer
+    re.compile(r"^阅读设置"),  # reader settings
+    re.compile(r"^报错"),  # report error
+    re.compile(r"^手机上看"),  # mobile view
+    re.compile(r"^\d{4}-\d{2}-\d{2}\s*作者[：:]"),  # date + author
+    re.compile(r"^\d{4}-\d{2}-\d{2}\s*\d{2}:\d{2}"),  # datetime stamps
+    re.compile(r"^(上一章|下一章|书签|目录)\s*$"),  # nav buttons
+    re.compile(r"^\s*(首页|排行榜|最近更新|全部小说|热门小说标签)\s*$"),  # nav text
+    # Reader UI controls (e.g. "- 收藏 - 设置 - 白天 - 报错")
+    re.compile(r"^[-\s]*(收藏|设置|白天|夜间|护眼|报错|字体|行距|背景|主题)[-\s]*$"),
+    re.compile(r"^\s*[-*+]\s*(收藏|设置|白天|夜间|护眼|报错|字体|行距|背景|主题|手机上看)\s*$"),
+    re.compile(r"^\d+px\s*$"),  # font size controls
+    re.compile(r"^\d+(\.\d+)?倍\s*$"),  # line spacing controls
+    re.compile(r"^[-+]$"),  # single +/- buttons
+]
 
 
 class FirecrawlService:
@@ -37,7 +63,8 @@ class FirecrawlService:
 
         logger.info("Trying Firecrawl fallback for %s", url)
         data = self._scrape(url)
-        body = self._extract_html(data) or self._extract_markdown(data, title=title)
+        # Prefer markdown extraction (better noise filtering) over raw HTML
+        body = self._extract_markdown(data, title=title) or self._extract_html(data)
         if body:
             logger.info("Firecrawl fallback returned %d characters for %s", len(body), url)
         else:
@@ -104,4 +131,7 @@ class FirecrawlService:
         plain = line.lstrip("#").strip()
         if title and plain == title:
             return True
-        return line.startswith(("![", "[", "http://", "https://"))
+        for pattern in NOISE_PATTERNS:
+            if pattern.search(line):
+                return True
+        return False
