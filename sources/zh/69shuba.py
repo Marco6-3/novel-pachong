@@ -6,6 +6,7 @@ from urllib.parse import urljoin
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
 from lncrawl.exceptions import LNException
+from lncrawl.utils.anti_bot import AntiBotConfig
 
 headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:101.0) Gecko/20100101 Firefox/101.0",
@@ -46,8 +47,10 @@ class sixnineshu(LegacyCrawler):
     def initialize(self):
         # the default lxml parser cannot handle the huge gbk encoded sites (fails after 4.3k chapters)
         self.parser = "html.parser"
-        self.init_executor(ratelimit=20)
         self._mirror_chapters = {}
+        # 69shuba has active anti-bot; use balanced preset with moderate delays
+        # and auto mirror fallback for blocked chapters.
+        AntiBotConfig.apply(self, level="balanced")
 
     def search_novel(self, query):
         try:

@@ -3,6 +3,7 @@ import logging
 import urllib.parse
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
+from lncrawl.utils.anti_bot import AntiBotConfig
 
 headers = {
     "Cache-Control": "no-cache",
@@ -25,7 +26,8 @@ class PiaoTian(LegacyCrawler):
     ]
 
     def initialize(self):
-        self.init_executor(workers=5)
+        # piaotian/ptwxz are older sites with lenient anti-bot
+        AntiBotConfig.apply(self, level="aggressive")
         self.cleaner.bad_text_regex.update(
             [
                 "选择背景颜色",
