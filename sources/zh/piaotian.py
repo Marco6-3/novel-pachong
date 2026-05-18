@@ -24,6 +24,21 @@ class PiaoTian(LegacyCrawler):
         "https://www.piaotia.com",
     ]
 
+    def initialize(self):
+        self.init_executor(workers=5)
+        self.cleaner.bad_text_regex.update(
+            [
+                "选择背景颜色",
+                "选择字体大小",
+                "繁體中文",
+                "鼠标双击滚屏",
+                "重要声明：小说",
+                "阅读更多小说最新章节请返回",
+                "飘天文学网首页",
+                "永久地址：www.piaotia",
+            ]
+        )
+
     def search_novel(self, query):
         query = urllib.parse.quote(query.encode("gbk"))
         search = urllib.parse.quote(" 搜 索 ".encode("gbk"))
