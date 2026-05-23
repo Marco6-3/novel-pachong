@@ -5,6 +5,7 @@ Usage in a crawler's initialize():
     from lncrawl.utils.anti_bot import AntiBotConfig
     AntiBotConfig.apply(self, level="balanced", proxies=["http://ip:port"])
 """
+
 import logging
 import os
 from typing import List, Optional
@@ -134,14 +135,14 @@ class AntiBotConfig:
             # Attempt to load free proxies if env flag is set
             try:
                 from .proxy import start_proxy_fetcher
+
                 start_proxy_fetcher()
                 logger.info("Started free proxy fetcher (quality may vary)")
             except Exception:
                 logger.warning("Failed to start free proxy fetcher", exc_info=True)
 
         logger.info(
-            "Anti-bot config applied: workers=%s, interval=%.1fs, stealth=(%.1f, %.1f), "
-            "proxies=%s",
+            "Anti-bot config applied: workers=%s, interval=%.1fs, stealth=(%.1f, %.1f), proxies=%s",
             cfg["ratelimit"] or cfg["workers"],
             cfg["min_request_interval"],
             cfg["stealth_min"],
