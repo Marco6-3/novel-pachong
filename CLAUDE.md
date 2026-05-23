@@ -199,3 +199,30 @@ There is **no pytest test suite**. CI (`.github/workflows/lint.yml`) validates a
 - **Dependencies**: Declared in `pyproject.toml`. Locked in `uv.lock`. Managed with `uv`.
 - **Docker**: `Dockerfile.base` installs Calibre (required for MOBI/PDF/DOCX conversions). `compose.yml` brings up Postgres + the app server.
 - **Git submodules**: Run `make submodule` (or `git submodule update --init --recursive --remote`) after cloning or pulling.
+
+## Token Cost Control / 小说爬取成本控制
+
+This project may involve large amounts of novel text, web HTML, logs, and download results. The current setup uses a token-billed Kimi API, so context consumption must be strictly controlled.
+
+### Core Rules
+
+1. Do **not** read full novel text when crawling, downloading chapters, or inspecting results.
+2. Do **not** read complete download directories, full chapter text, full HTML pages, or full log files unless the user explicitly asks for it.
+3. When debugging crawlers, use only a small sample—default to checking at most 1–3 chapters.
+4. Do **not** dump full novel text, full HTML, or full logs into the conversation context.
+5. Long-running crawl tasks should be turned into commands for the user to run in a normal terminal; do not have the agent continuously monitor them.
+6. When inspecting crawl results, prefer writing scripts that generate summaries, such as chapter counts, empty chapters, overly short chapters, failed URLs, and word-count statistics.
+7. On errors, look only at the last 50–100 lines of logs, or read a concise error summary.
+8. Before reading large directories like `data`, `output`, `novels`, `logs`, `html`, `txt`, or `jsonl`, state the reason and ask the user first.
+9. After completing each major phase, remind the user to run `/compact` to compress context.
+
+### Recommended Workflow
+
+- **Agent handles**: writing crawlers, modifying code, designing data structures, writing inspection scripts, and reviewing a small number of error samples.
+- **Normal terminal handles**: long-duration downloads, large-scale crawling, and batch cleaning.
+- **Inspection scripts handle**: statistical summaries instead of having the Agent read the full text.
+
+不要全量读取小说原文、下载目录、日志和生成稿。
+默认只读取摘要、人物状态、当前任务文件。
+需要读取原文时，只读取用户指定的章节范围。
+爬虫任务只检查少量日志和状态，不扫描全部下载内容。
