@@ -35,3 +35,13 @@ windows/
 config.json
 .claude/settings.local.json
 /rthooks
+
+# Generated output
+output/
+
+# Personal scripts and docs
+scripts/personal/
+manual.md
+
+# Compressed files
+*.zst
