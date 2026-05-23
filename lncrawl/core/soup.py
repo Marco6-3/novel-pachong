@@ -3,8 +3,8 @@ from __future__ import annotations
 from functools import cached_property
 from typing import Any, Dict, Generator, List, Optional, Union
 
-import lxml.etree as etree
 from bs4 import BeautifulSoup, Tag
+import lxml.etree as etree
 from requests import Response
 
 
@@ -271,6 +271,18 @@ class PageSoup:
         try:
             if self._tag:
                 return str(self._tag)
+        except Exception:
+            pass
+        return ""
+
+    def prettify(self, inner: bool = False) -> str:
+        """Pretty-print this Tag as a string."""
+        try:
+            if self._tag:
+                if inner:
+                    return self._tag.decode_contents(0)
+                else:
+                    return self._tag.decode(0)
         except Exception:
             pass
         return ""

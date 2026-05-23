@@ -133,8 +133,7 @@ class NovelupdatesCrawler(BrowserTemplate):
         response = self.scraper.get(chapter.url)
         chapter.url = response.url
         try:
-            constructor = ctx.sources.get_crawler(chapter.url)
-            crawler = ctx.sources.init_crawler(constructor)
+            crawler = ctx.sources.init_crawler(chapter.url)
             crawler.scraper.signal = self.scraper.signal
             crawler.download_chapter(chapter)
         except Exception:

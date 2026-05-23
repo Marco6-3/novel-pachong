@@ -17,7 +17,15 @@ from .job import (
 from .library import LibraryCreateRequest, LibraryItem, LibraryUpdateRequest
 from .novel import ReadChapterResponse
 from .pagination import Paginated
-from .sources import AppInfo, CrawlerIndex, CrawlerInfo, SourceItem
+from .sources import (
+    AppInfo,
+    CrawlerIndex,
+    CrawlerInfo,
+    CrawlerTestRequest,
+    PRCreateRequest,
+    PRResponse,
+    SourceItem,
+)
 from .user import (
     CreateRequest,
     ForgotPasswordRequest,
@@ -44,7 +52,10 @@ __all__ = [
     "AppInfo",
     "CrawlerInfo",
     "CrawlerIndex",
+    "CrawlerTestRequest",
     "SourceItem",
+    "PRCreateRequest",
+    "PRResponse",
     # crawler
     "LoginData",
     # job

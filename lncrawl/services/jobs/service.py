@@ -1,7 +1,7 @@
 from typing import Any, Iterable, List, Optional, TypeVar
 
-import sqlmodel as sq
 from sqlalchemy.orm import aliased
+import sqlmodel as sq
 from sqlmodel import Session
 
 from ...context import ctx
@@ -150,7 +150,8 @@ class JobService:
         depends_on: Optional[str] = None,
         **data: Any,
     ) -> Job:
-        ctx.sources.get_crawler(url)  # validate
+        domain = ctx.sources.get_domain(url)
+        ctx.sources.get_source(domain)  # validate
         data.update({"url": url})
         novel = ctx.novels.find_by_url(url)
         if novel:

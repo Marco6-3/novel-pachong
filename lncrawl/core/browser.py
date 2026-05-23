@@ -1,6 +1,6 @@
-import json
 from functools import cached_property
 from io import BytesIO
+import json
 from typing import (
     Any,
     Callable,
@@ -384,14 +384,14 @@ class BrowserTemplate(SoupTemplate):
         if not ctx.config.crawler.can_use_browser:
             raise RuntimeError("Browser is disabled in the configuration")
 
-        browser = Browser(cookie_store=self.scraper.cookies)
+        browser = Browser(cookie_store=self.scraper.cookies, headless=True)
 
         _close = browser.close
         _visit = browser.visit
 
         def override_close() -> None:
             _close()
-            self.__dict__.pop("browser", None)
+            self.__dict__.pop("browser", None)  # type:ignore
 
         def override_visit(url: str) -> None:
             _visit(url)

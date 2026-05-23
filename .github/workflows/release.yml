@@ -46,15 +46,22 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      - name: 🏗️ Build Executable
+      - name: 🏗️ Build Executable (onedir)
         env:
           PYTHONIOENCODING: utf-8
           UV_PROJECT_ENVIRONMENT: .venv
         run: |
-          uv sync --extra dev
+          uv sync --all-extras --all-groups
           uv run python -m build -w
           uv run python setup_pyi.py
-          .\dist\lncrawl.exe -ll sources list
+          .\dist\lncrawl\lncrawl.exe -ll sources list
+
+      - name: 📦 Build Installer
+        run: |
+          $version = (Get-Content "lncrawl/VERSION").Trim()
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "installer\installer.iss" `
+            "/DMyAppVersion=$version"
 
       - name: 📦 Upload Artifact
         uses: actions/upload-artifact@v7
@@ -94,7 +101,7 @@ jobs:
           PYTHONIOENCODING: utf-8
           UV_PROJECT_ENVIRONMENT: .venv
         run: |
-          uv sync --extra dev
+          uv sync --all-extras --all-groups
           uv run python -m build -w
           uv run python setup_pyi.py
           mv ./dist/lncrawl ./dist/lncrawl-mac
@@ -138,7 +145,7 @@ jobs:
           PYTHONIOENCODING: utf-8
           UV_PROJECT_ENVIRONMENT: .venv
         run: |
-          uv sync --extra dev
+          uv sync --all-extras --all-groups
           uv run python -m build -w
           uv run python setup_pyi.py
           mv ./dist/lncrawl ./dist/lncrawl-linux
@@ -185,7 +192,7 @@ jobs:
           PYTHONIOENCODING: utf-8
           UV_PROJECT_ENVIRONMENT: .venv
         run: |
-          uv sync --extra dev
+          uv sync --all-extras --all-groups
           uv run python -m build -w
 
       - name: 📤 PyPI Publish

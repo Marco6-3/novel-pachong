@@ -10,13 +10,19 @@ from .feedback import router as feedback
 from .history import router as history
 from .jobs import router as job
 from .libraries import router as library
+from .lsp import router as lsp
 from .meta import router as metadata
 from .novels import router as novel
 from .settings import router as settings
+from .sources import router as sources
 from .users import router as user
 from .volumes import router as volume
 
 router = APIRouter()
+
+# WebSocket routers handle their own auth and are mounted first so they don't
+# inherit HTTP security dependencies from the parent router.
+router.include_router(lsp, tags=["LSP"])
 
 router.include_router(
     auth,
@@ -105,6 +111,13 @@ router.include_router(
     prefix="/announcement",
     tags=["Announcements"],
     dependencies=[Security(ensure_user)],
+)
+
+router.include_router(
+    sources,
+    prefix="/source",
+    tags=["Sources"],
+    dependencies=[Depends(ensure_user)],
 )
 
 router.include_router(

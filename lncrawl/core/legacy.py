@@ -33,8 +33,8 @@ class LegacyCrawler(CrawlerTemplate):
         self.is_rtl: bool = False
         self.novel_synopsis: str = ""
         self.novel_tags: List[str] = []
-        self.volumes: List[Volume] = []
-        self.chapters: List[Chapter] = []
+        self.volumes: List[Union[dict, Volume]] = []
+        self.chapters: List[Union[dict, Chapter]] = []
 
     def close(self) -> None:
         self._lock.abort()
@@ -69,7 +69,7 @@ class LegacyCrawler(CrawlerTemplate):
         return self.taskman.cancel_futures(*args, **kwargs)
 
     def resolve_as_generator(self, *args: Any, **kwargs: Any):
-        return self.taskman.resolve_as_generator(*args, **kwargs)
+        return self.taskman.resolve(*args, **kwargs)
 
     def resolve_futures(self, *args: Any, **kwargs: Any):
         return self.taskman.resolve_futures(*args, **kwargs)
@@ -152,8 +152,8 @@ class LegacyCrawler(CrawlerTemplate):
             novel.author = self.novel_author
             novel.synopsis = self.novel_synopsis
             novel.tags = self.novel_tags
-            novel.volumes = self.volumes
-            novel.chapters = self.chapters
+            novel.volumes = [Volume(**v) for v in self.volumes]
+            novel.chapters = [Chapter(**c) for c in self.chapters]
 
     def download_chapter(self, chapter: Chapter) -> None:
         try:

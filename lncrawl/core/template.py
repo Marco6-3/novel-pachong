@@ -1,4 +1,4 @@
-from typing import Iterable, Optional, overload
+from typing import Iterable, Optional
 
 from ..context import ctx
 from ..exceptions import LNException
@@ -163,10 +163,12 @@ class SoupTemplate(CrawlerTemplate):
             src_url = cover_tag.get(attr)
             if src_url:
                 novel.cover_url = self.absolute_url(src_url)
-                break
-        if not novel.title:
+                return
+        if not novel.cover_url:
             meta_tag = soup.select_one(SoupTemplate.novel_cover_selector)
-            novel.cover_url = meta_tag.get("content")
+            src_url = meta_tag.get("content")
+            if src_url:
+                novel.cover_url = self.absolute_url(src_url)
 
     def parse_authors(self, soup: PageSoup, novel: Novel) -> None:
         """Parse and set the novel authors"""
@@ -187,11 +189,11 @@ class SoupTemplate(CrawlerTemplate):
     def parse_summary(self, soup: PageSoup, novel: Novel) -> None:
         """Parse and set the novel summary or synopsis"""
         tag = soup.select_one(self.novel_synopsis_selector)
-        novel.summary = self.cleaner.extract_contents(tag)
-        if not novel.summary:
+        novel.synopsis = self.cleaner.extract_contents(tag)
+        if not novel.synopsis:
             meta_tag = soup.select_one(SoupTemplate.novel_synopsis_selector)
             content = PageSoup.create(meta_tag.get("content"))
-            novel.summary = self.cleaner.extract_contents(content)
+            novel.synopsis = self.cleaner.extract_contents(content)
 
     # ------------------------------------------------------------------------- #
     # Parser methods for Volume list
@@ -234,12 +236,6 @@ class SoupTemplate(CrawlerTemplate):
     # Parser methods for Chapter list
     # ------------------------------------------------------------------------- #
 
-    @overload
-    def parse_chapter_list(self, tag: PageSoup, novel: Novel) -> None: ...
-
-    @overload
-    def parse_chapter_list(self, tag: PageSoup, novel: Novel, volume: Volume) -> None: ...
-
     def parse_chapter_list(
         self, tag: PageSoup, novel: Novel, volume: Optional[Volume] = None
     ) -> None:
@@ -255,14 +251,6 @@ class SoupTemplate(CrawlerTemplate):
             if volume is not None:
                 chapter.volume = volume.id
             novel.chapters.append(chapter)
-
-    @overload
-    def select_chapter_tags(self, tag: PageSoup, novel: Novel) -> Iterable[PageSoup]: ...
-
-    @overload
-    def select_chapter_tags(
-        self, tag: PageSoup, novel: Novel, volume: Volume
-    ) -> Iterable[PageSoup]: ...
 
     def select_chapter_tags(
         self, tag: PageSoup, novel: Novel, volume: Optional[Volume] = None

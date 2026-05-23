@@ -1,22 +1,18 @@
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import hashlib
 import math
 import os
-import tempfile
-from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
 from ..context import ctx
 from ..exceptions import LNException
-from ..utils.imgen import generate_cover_image
+from ..utils.file_tools import atomic_write
 from ..utils.text_tools import format_title, normalize
 from ..utils.url_tools import extract_base
-from .cleaner import TextCleaner
 from .models import Chapter, Novel, SearchResult, Volume
-from .scraper import Scraper
-from .taskman import TaskManager
 
 
 class Crawler(ABC):
@@ -58,6 +54,10 @@ class Crawler(ABC):
             self.base_url = [self.base_url]
         if not origin or origin not in self.base_url:
             origin = self.base_url[0]
+
+        from .cleaner import TextCleaner
+        from .scraper import Scraper
+        from .taskman import TaskManager
 
         self.cleaner = TextCleaner()
         self.taskman = TaskManager(workers=workers)
@@ -144,10 +144,8 @@ class Crawler(ABC):
             else:
                 img = img.convert("RGB")
 
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile("wb") as tmp:
+        with atomic_write(output_file) as tmp:
             img.save(tmp, "JPEG", optimized=True)
-            os.rename(tmp.name, output_file)
 
     def download_cover(self, cover_url: str, cover_file: Path) -> None:
         try:
@@ -155,6 +153,7 @@ class Crawler(ABC):
             ctx.logger.debug(f"Cover saved: {cover_url} -> {cover_file}")
             return
         except Exception as e:
+            ctx.logger.warn(f"Cover download failed: {cover_url} -> {cover_file}", exc_info=True)
             if not self.auto_generate_cover:
                 raise LNException("Failed to download cover") from e
 
@@ -162,11 +161,11 @@ class Crawler(ABC):
             os.utime(cover_file)
             return
 
+        from ..utils.imgen import generate_cover_image
+
         img = generate_cover_image()
-        cover_file.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile("wb") as tmp:
+        with atomic_write(cover_file) as tmp:
             img.save(tmp, "JPEG", optimized=True)
-            os.rename(tmp.name, cover_file)
         ctx.logger.debug(f"Cover generated: {cover_file}")
 
     def format_novel(self, novel: Novel) -> None:
@@ -231,9 +230,9 @@ class Crawler(ABC):
         chapter.title = format_title(chapter.title)
         chapter.body = (chapter.body or "").strip()
         chapter.success = bool(chapter.body)
-        self.extract_images(chapter)
+        self._extract_images(chapter)
 
-    def extract_images(self, chapter: Chapter) -> None:
+    def _extract_images(self, chapter: Chapter) -> None:
         chapter.setdefault("images", {})
         if ctx.config.crawler.ignore_images or not chapter.body:
             return

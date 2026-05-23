@@ -1,15 +1,44 @@
+from contextlib import contextmanager
 import logging
 import os
+from pathlib import Path
 import shlex
 import subprocess
-from pathlib import Path
-from typing import Union
+import tempfile
+from typing import Iterator, Union
 
 from slugify import slugify
 
 from .platforms import Platform
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def atomic_write(path: Union[str, Path], mode: str = "wb") -> Iterator:
+    """Atomically write to `path` via a sibling temp file in the same directory.
+
+    On context exit the temp file is renamed onto the target with `os.replace`,
+    which is atomic on POSIX and Windows. On exception the temp file is removed
+    and the original (if any) is left untouched.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    try:
+        with os.fdopen(fd, mode) as f:
+            yield f
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def format_size(num_bytes: int, decimals: int = 1, suffix: str = "B") -> str:
@@ -78,7 +107,10 @@ def safe_filename(name: str) -> str:
             name,
             max_length=255,
             separator=" ",
-            regex_pattern=r'[#<>:"/\\|?*\x00-\x1F]',
+            # Windows forbidden: < > : " / \ | ? *
+            # URL reserved/special: # % & ; = @ ^ ` { } !
+            # Control chars: \x00-\x1F (C0) and \x7F (DEL)
+            regex_pattern=r'[<>:"/\\|?*#%&+;=@^`{}!\x00-\x1F\x7F]',
         ).strip(" .")
         or "untitled"
     )

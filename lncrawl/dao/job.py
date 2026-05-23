@@ -1,10 +1,10 @@
 from typing import Optional
 
-import sqlmodel as sa
 from pydantic import computed_field
+import sqlmodel as sa
 
+from ..enums import JobPriority, JobStatus, JobType
 from ._base import BaseTable
-from .enums import JobPriority, JobStatus, JobType
 
 
 class Job(BaseTable, table=True):
@@ -48,7 +48,11 @@ class Job(BaseTable, table=True):
     )
 
     done: int = sa.Field(default=0, description="Total completed items")
-    failed: int = sa.Field(default=0, description="Total failed items")
+    failed: int = sa.Field(
+        default=0,
+        sa_column_kwargs={"server_default": sa.literal(0)},
+        description="Total failed items",
+    )
     total: int = sa.Field(default=1, description="Total items to complete")
 
     @computed_field  # type: ignore[misc]

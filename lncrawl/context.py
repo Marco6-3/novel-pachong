@@ -1,5 +1,5 @@
-import logging
 from functools import cached_property
+import logging
 from pathlib import Path
 from typing import Optional, Union
 
@@ -18,6 +18,12 @@ class __AppContext__:
         from .services.admin import AdminService
 
         return AdminService()
+
+    @cached_property
+    def github(self):
+        from .services.github import GitHubService
+
+        return GitHubService()
 
     @cached_property
     def logger(self):
@@ -152,6 +158,12 @@ class __AppContext__:
         return BinderService()
 
     @cached_property
+    def lsp(self):
+        from .services.lsp import PythonLanguageServer
+
+        return PythonLanguageServer()
+
+    @cached_property
     def scheduler(self):
         from .services.scheduler import JobScheduler
 
@@ -166,15 +178,22 @@ class __AppContext__:
 
     def destroy(self):
         self.__ready = False
-        self.db.close()
-        self.mail.close()
-        self.sources.close()
-        self.scheduler.stop()
+        if "scheduler" in self.__dict__:
+            self.scheduler.stop()
+        if "sources" in self.__dict__:
+            self.sources.close()
+        if "mail" in self.__dict__:
+            self.mail.close()
+        if "db" in self.__dict__:
+            self.db.close()
+        if "lsp" in self.__dict__:
+            self.lsp.stop()
 
     def setup(
         self,
         log_level: Union[int, str, None] = None,
         config_file: Optional[Path] = None,
+        reset_db_on_failure: bool = False,
         sync_remote_index=True,
     ):
         if self.__ready:
@@ -182,7 +201,7 @@ class __AppContext__:
         self.__ready = True
         self.logger.setup(log_level)
         self.config.load(config_file)
-        self.db.bootstrap()
+        self.db.bootstrap(reset_db_on_failure)
         self.users.setup_admin()
         self.secrets.setup_secret()
         self.sources.load(sync_remote_index)

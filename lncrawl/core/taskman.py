@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import atexit
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from threading import Event, Semaphore, Thread
 from typing import Callable, Generator, Iterable, List, Optional, Set, TypeVar
@@ -30,6 +29,7 @@ class TaskManager:
         - ratelimit (float, optional): Number of requests per second.
         """
         self.signal = signal
+        self._bars: Set[tqdm] = set()
         self._futures: Set[Future] = set()
         self.init_executor(workers, ratelimit)
 
@@ -47,6 +47,8 @@ class TaskManager:
 
     def close(self) -> None:
         self.shutdown()
+        for bar in self._bars:
+            bar.close()
 
     def shutdown(self, wait=False):
         ctx.logger.debug("Shutting down taskmanager")
@@ -113,16 +115,18 @@ class TaskManager:
 
         return f
 
-    @staticmethod
     def progress_bar(
+        self,
         iterable: Optional[Iterable[T]] = None,
         unit: Optional[str] = None,
         desc: Optional[str] = None,
         total: Optional[float] = None,
-        disable: bool = False,
+        disable: Optional[bool] = None,
     ):
-        if ctx.logger.is_info:
+        if not ctx.logger.progress_bar:
             disable = True
+        elif disable is None:
+            disable = False
 
         if not disable:
             # Since we are showing progress bar, it is not good to
@@ -130,16 +134,27 @@ class TaskManager:
             if not _resolver.acquire(True, 30):
                 pass
 
-        bar = tqdm(iterable=iterable) if iterable else tqdm(total=total or 0)
-        bar.desc = desc or ""
-        bar.unit = unit or "item"
-        bar.disable = disable
+        bar = (
+            tqdm(
+                iterable=iterable,
+                disable=disable,
+                desc=desc or "",
+                unit=unit or "item",
+            )
+            if iterable
+            else tqdm(
+                total=total or 0,
+                disable=disable,
+                desc=desc or "",
+                unit=unit or "item",
+            )
+        )
 
         original_close = bar.close
-        atexit.register(original_close)
+        self._bars.add(bar)
 
         def extended_close() -> None:
-            atexit.unregister(original_close)
+            self._bars.discard(bar)
             if not bar.disable:
                 _resolver.release()
             original_close()
@@ -159,10 +174,10 @@ class TaskManager:
             if not future.done():
                 future.cancel()
 
-    def resolve_as_generator(
+    def resolve(
         self,
         futures: Iterable[Future[T]],
-        disable_bar: bool = False,
+        disable_bar: Optional[bool] = None,
         desc: Optional[str] = None,
         unit: Optional[str] = None,
         fail_fast: bool = False,
@@ -225,7 +240,7 @@ class TaskManager:
     def resolve_futures(
         self,
         futures: Iterable[Future[T]],
-        disable_bar: bool = False,
+        disable_bar: Optional[bool] = None,
         desc: Optional[str] = None,
         unit: Optional[str] = None,
         fail_fast: bool = False,
@@ -244,7 +259,7 @@ class TaskManager:
         """
 
         return list(
-            self.resolve_as_generator(
+            self.resolve(
                 futures=futures,
                 disable_bar=disable_bar,
                 desc=desc,
@@ -257,7 +272,7 @@ class TaskManager:
 
     def as_completed(
         self,
-        disable_bar: bool = False,
+        disable_bar: Optional[bool] = None,
         desc: Optional[str] = None,
         unit: Optional[str] = None,
         fail_fast: bool = False,
@@ -274,7 +289,7 @@ class TaskManager:
             signal: The abort signal
         """
         return list(
-            self.resolve_as_generator(
+            self.resolve(
                 futures=self._futures,
                 disable_bar=disable_bar,
                 desc=desc,
