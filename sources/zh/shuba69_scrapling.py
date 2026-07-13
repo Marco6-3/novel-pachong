@@ -10,12 +10,14 @@ Optimized for high-performance concurrent downloads with:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import random
 import re
 import threading
 import time
 from typing import List, Optional
+from urllib.parse import urljoin
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
 from lncrawl.core.soup import PageSoup
@@ -182,32 +184,59 @@ class _AdaptiveRateLimiter:
         self._max_workers = max_workers
         self._consecutive_successes = 0
         self._backoff_until: float = 0.0
-        self._in_backoff = False
-        self._lock = threading.Lock()
+        self._active_requests = 0
+        self._condition = threading.Condition()
 
     # -- public API --
 
     @property
     def current_workers(self) -> int:
-        with self._lock:
+        with self._condition:
             return self._current_workers
 
     @property
+    def active_requests(self) -> int:
+        with self._condition:
+            return self._active_requests
+
+    @property
     def is_backing_off(self) -> bool:
-        with self._lock:
+        with self._condition:
             return time.monotonic() < self._backoff_until
 
     def wait_for_backoff(self) -> None:
         """Block until backoff period expires (if any)."""
-        with self._lock:
-            remaining = self._backoff_until - time.monotonic()
-        if remaining > 0:
-            jitter = random.uniform(0, _JITTER_MAX)
-            time.sleep(remaining + jitter)
+        with self._condition:
+            while True:
+                remaining = self._backoff_until - time.monotonic()
+                if remaining <= 0:
+                    return
+                self._condition.wait(timeout=remaining)
+
+    @contextmanager
+    def request_slot(self):
+        """Wait for backoff and reserve one slot in the adaptive concurrency gate."""
+        with self._condition:
+            while True:
+                remaining = self._backoff_until - time.monotonic()
+                if remaining > 0:
+                    self._condition.wait(timeout=remaining)
+                    continue
+                if self._active_requests < self._current_workers:
+                    self._active_requests += 1
+                    break
+                self._condition.wait()
+
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active_requests -= 1
+                self._condition.notify_all()
 
     def record_success(self) -> None:
         """Record a successful request; may increase worker count."""
-        with self._lock:
+        with self._condition:
             self._consecutive_successes += 1
             if self._consecutive_successes >= _RECOVERY_THRESHOLD:
                 self._consecutive_successes = 0
@@ -217,17 +246,17 @@ class _AdaptiveRateLimiter:
                         "Adaptive limiter: raising workers to %d",
                         self._current_workers,
                     )
+                    self._condition.notify_all()
 
     def record_rate_limit(self, retry_after: Optional[float] = None) -> None:
         """Record a 429 response; halve workers and start backoff."""
-        with self._lock:
+        with self._condition:
             self._consecutive_successes = 0
             old = self._current_workers
             self._current_workers = max(self._min_workers, self._current_workers // 2)
             backoff = retry_after or _RATE_LIMIT_COOLDOWN
-            backoff = min(backoff, _BACKOFF_MAX)
-            self._backoff_until = time.monotonic() + backoff
-            self._in_backoff = True
+            backoff = min(max(0.0, backoff), _BACKOFF_MAX)
+            self._backoff_until = max(self._backoff_until, time.monotonic() + backoff)
             if old != self._current_workers:
                 logger.warning(
                     "429 detected: reducing workers %d -> %d, backing off %.1fs",
@@ -235,14 +264,16 @@ class _AdaptiveRateLimiter:
                     self._current_workers,
                     backoff,
                 )
+            self._condition.notify_all()
 
     def record_temp_error(self, consecutive_errors: int) -> None:
         """Record a temporary error (503, timeout); apply mild backoff."""
-        with self._lock:
+        with self._condition:
             self._consecutive_successes = 0
             delay = min(_BACKOFF_BASE**consecutive_errors, _BACKOFF_MAX)
             delay += random.uniform(0, _JITTER_MAX)
-            self._backoff_until = time.monotonic() + delay
+            self._backoff_until = max(self._backoff_until, time.monotonic() + delay)
+            self._condition.notify_all()
 
 
 # ---------------------------------------------------------------------------
@@ -349,8 +380,9 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
         # Apply anti-bot preset (balanced for 69shuba's moderate protection)
         AntiBotConfig.apply(self, level="balanced")
 
-        # Override workers with our adaptive starting point
-        self.taskman.init_executor(workers=_INITIAL_WORKERS)
+        # The executor supplies the ceiling; the adaptive limiter below controls
+        # how many requests may actually run at once.
+        self.taskman.init_executor(workers=_MAX_WORKERS)
         logger.info("Initialized with %d workers (adaptive 1-%d)", _INITIAL_WORKERS, _MAX_WORKERS)
 
     # -- Scrapling integration --
@@ -364,7 +396,7 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
             try:
                 from lncrawl.services.scrapling import ScraplingService
 
-                self._scrapling = ScraplingService()
+                self._scrapling = ScraplingService(max_sessions=_MAX_WORKERS)
             except Exception:
                 logger.debug("Scrapling service not available")
         return self._scrapling
@@ -457,36 +489,55 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
         logger.info("Reading novel info: %s", self.novel_url)
 
         book_id = self._extract_book_id(self.novel_url)
+        detail_url = f"https://www.69shuba.com/book/{book_id}.htm"
         chapter_list_url = f"https://www.69shuba.com/book/{book_id}/"
         logger.info("Fetching chapter list: %s", chapter_list_url)
 
-        soup = self._fetch_soup(chapter_list_url)
-        self._parse_metadata(soup, book_id)
-        self._parse_chapters(soup, book_id)
+        detail_soup = None
+        try:
+            detail_soup = self._fetch_soup(detail_url)
+        except Exception as exc:
+            logger.warning("Could not fetch novel detail page %s: %s", detail_url, exc)
+
+        catalog_soup = self._fetch_soup(chapter_list_url)
+        self._parse_metadata(detail_soup or catalog_soup, book_id)
+        self._parse_chapters(catalog_soup, book_id)
         logger.info("Found %d chapters for '%s'", len(self.chapters), self.novel_title)
 
     @staticmethod
     def _extract_book_id(url: str) -> str:
-        match = re.search(r"/book/(\d+)", url)
+        match = re.search(r"/(?:book|txt)/(\d+)(?:[/.]|$)", url)
         if not match:
             raise ValueError(f"Cannot extract book ID from URL: {url}")
         return match.group(1)
 
     def _parse_metadata(self, soup: PageSoup, book_id: str) -> None:
         """Extract title, author, cover, and summary from the novel page."""
-        title_tag = soup.select_one("h1, .book-title, .title")
-        self.novel_title = title_tag.get_text(strip=True) if title_tag else f"Novel_{book_id}"
+        title_tag = soup.select_one("div.booknav2 h1 a, div.booknav2 h1, h1, .book-title, .title")
+        title = title_tag.get_text(strip=True) if title_tag else ""
+        title = re.sub(r"(?:最新章节列表?|最新章节)$", "", title).strip()
+        self.novel_title = title or f"Novel_{book_id}"
 
-        author_tag = soup.select_one(".author, [itemprop='author']")
+        author_tag = soup.select_one(
+            "div.booknav2 a[href*='author.php'], .author, [itemprop='author']"
+        )
         self.novel_author = author_tag.get_text(strip=True) if author_tag else "Unknown"
 
-        cover_tag = soup.select_one(".book-cover img, [itemprop='image']")
+        cover_tag = soup.select_one("div.bookimg2 img, .book-cover img, [itemprop='image']")
         if cover_tag:
-            self.novel_cover = cover_tag.get("src", "")
+            self.novel_cover = urljoin("https://www.69shuba.com/", cover_tag.get("src", ""))
 
-        summary_tag = soup.select_one(".book-summary, .intro, [itemprop='description']")
-        if summary_tag:
-            self.novel_synopsis = summary_tag.get_text(strip=True)[:500]
+        summary_meta = soup.select_one("meta[property='og:description']")
+        if summary_meta:
+            summary = summary_meta.get("content", "")
+        else:
+            summary_tag = soup.select_one(".book-summary, .intro, [itemprop='description']")
+            summary = summary_tag.get_text("\n", strip=True) if summary_tag else ""
+        self.novel_synopsis = re.sub(r"<br\s*/?>", "\n", summary, flags=re.IGNORECASE).strip()
+
+        category_tag = soup.select_one("div.booknav2 a[href*='/novels/class/']")
+        if category_tag:
+            self.novel_tags = [category_tag.get_text(strip=True)]
 
     def _parse_chapters(self, soup: PageSoup, book_id: str) -> None:
         """Parse chapter list from soup."""
@@ -534,9 +585,6 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
 
         This method is called by the TaskManager for each chapter.
         """
-        # Respect backoff period from rate limiter
-        self._rate_limiter.wait_for_backoff()
-
         last_error: Optional[Exception] = None
         for attempt in range(_MAX_RETRIES):
             try:
@@ -549,7 +597,8 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
                     delay = _RETRY_BACKOFF_BASE**attempt + random.uniform(0, _JITTER_MAX)
                     time.sleep(delay)
 
-                soup = self._fetch_soup(chapter.url)
+                with self._rate_limiter.request_slot():
+                    soup = self._fetch_soup(chapter.url)
                 body = self._extract_chapter_body(soup)
 
                 if body:
