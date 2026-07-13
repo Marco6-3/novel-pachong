@@ -56,6 +56,111 @@ class AdaptiveRateLimiterTest(TestCase):
 
 
 class ScraplingServiceTest(TestCase):
+    def test_fast_path_reuses_browser_headers_and_cookies(self):
+        fake_fetchers = ModuleType("scrapling.fetchers")
+
+        class FakeSession:
+            def __init__(self, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+            def fetch(self, url, **kwargs):
+                return SimpleNamespace(
+                    status=200,
+                    html_content="<html>warmed</html>",
+                    request_headers={"user-agent": "Browser UA", "referer": "https://google.com/"},
+                    cookies=({"name": "clearance", "value": "token"},),
+                )
+
+            def close(self):
+                pass
+
+        fake_fetchers.StealthySession = FakeSession
+        fast_response = SimpleNamespace(
+            status_code=200,
+            content='<div class="txtnav">第一章</div>'.encode("gbk"),
+        )
+        fast_session = mock.Mock()
+        fast_session.get.return_value = fast_response
+
+        with (
+            mock.patch.dict(sys.modules, {"scrapling.fetchers": fake_fetchers}),
+            mock.patch("curl_cffi.requests.Session", return_value=fast_session) as session_class,
+        ):
+            service = ScraplingService(max_sessions=1)
+            service.get_html("https://example.com/warm")
+            soup = service.get_fast_soup("https://example.com/chapter", encoding="gbk")
+            service.close()
+
+        self.assertEqual(soup.select_one(".txtnav").get_text(strip=True), "第一章")
+        session_class.assert_called_once_with(impersonate="chrome")
+        kwargs = fast_session.get.call_args.kwargs
+        self.assertEqual(kwargs["headers"]["user-agent"], "Browser UA")
+        self.assertEqual(kwargs["cookies"], {"clearance": "token"})
+
+    def test_challenged_fast_path_discards_stale_identity(self):
+        service = ScraplingService(max_sessions=1)
+        service._browser_headers = {"user-agent": "Browser UA"}
+        challenged = SimpleNamespace(
+            status_code=403,
+            content=b"<title>Just a moment...</title>",
+        )
+        fast_session = mock.Mock()
+        fast_session.get.return_value = challenged
+        with mock.patch("curl_cffi.requests.Session", return_value=fast_session):
+            with self.assertRaises(ConnectionError):
+                service.get_fast_content("https://example.com/chapter")
+        self.assertFalse(service.fast_path_ready)
+        service.close()
+
+    def test_fast_path_reuses_one_curl_session_per_caller_thread(self):
+        service = ScraplingService(max_sessions=1)
+        service._browser_headers = {"user-agent": "Browser UA"}
+        fast_session = mock.Mock()
+        fast_session.get.return_value = SimpleNamespace(status_code=200, content=b"ok")
+
+        with mock.patch("curl_cffi.requests.Session", return_value=fast_session) as session_class:
+            service.get_fast_content("https://example.com/1")
+            service.get_fast_content("https://example.com/2")
+            service.close()
+
+        session_class.assert_called_once_with(impersonate="chrome")
+        self.assertEqual(fast_session.get.call_count, 2)
+
+    def test_bulk_fast_path_reuses_connections_across_many_requests(self):
+        service = ScraplingService(max_sessions=10)
+        service._browser_headers = {"user-agent": "Browser UA"}
+        created_sessions = []
+
+        class FakeCurlSession:
+            def __init__(self, **kwargs):
+                self.calls = 0
+                created_sessions.append(self)
+
+            def get(self, *args, **kwargs):
+                self.calls += 1
+                time.sleep(0.005)
+                return SimpleNamespace(status_code=200, content=b"ok")
+
+            def close(self):
+                pass
+
+        with mock.patch("curl_cffi.requests.Session", side_effect=FakeCurlSession):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                results = list(
+                    executor.map(
+                        service.get_fast_content,
+                        (f"https://example.com/{index}" for index in range(40)),
+                    )
+                )
+            service.close()
+
+        self.assertEqual(results, [b"ok"] * 40)
+        self.assertLessEqual(len(created_sessions), 4)
+        self.assertEqual(sum(item.calls for item in created_sessions), 40)
+
     def test_missing_managed_browser_falls_back_to_installed_chrome(self):
         fake_fetchers = ModuleType("scrapling.fetchers")
         attempts = []
@@ -138,6 +243,81 @@ class ScraplingServiceTest(TestCase):
 
 
 class Shuba69ParsingTest(TestCase):
+    def test_low_latency_fetch_prefers_warmed_http_transport(self):
+        crawler = Shuba69ScraplingCrawler()
+        crawler.initialize()
+        crawler.set_chapter_request_limit(2)
+        expected = PageSoup.create('<div class="txtnav">fast</div>')
+        service = mock.Mock(enabled=True, fast_path_ready=True)
+        service.get_fast_soup.return_value = expected
+        crawler._scrapling = service
+        self.addCleanup(crawler.close)
+
+        result = crawler._fetch_soup("https://example.com/chapter")
+
+        self.assertIs(result, expected)
+        service.get_fast_soup.assert_called_once()
+        service.get_soup.assert_not_called()
+
+    def test_bulk_fetch_also_uses_warmed_http_transport(self):
+        crawler = Shuba69ScraplingCrawler()
+        crawler.initialize()
+        crawler.set_chapter_request_limit(100)
+        expected = PageSoup.create('<div class="txtnav">fast</div>')
+        service = mock.Mock(enabled=True, fast_path_ready=True)
+        service.get_fast_soup.return_value = expected
+        crawler._scrapling = service
+        self.addCleanup(crawler.close)
+
+        result = crawler._fetch_soup("https://example.com/chapter")
+
+        self.assertIs(result, expected)
+        service.get_fast_soup.assert_called_once()
+        service.get_soup.assert_not_called()
+
+    def test_soft_block_on_fast_path_refreshes_in_browser_immediately(self):
+        crawler = Shuba69ScraplingCrawler()
+        crawler.initialize()
+        crawler.set_chapter_request_limit(50)
+        blocked = PageSoup.create("<html><title>Please wait</title></html>")
+        expected = PageSoup.create('<div class="txtnav">' + "正文" * 60 + "</div>")
+        service = mock.Mock(enabled=True, fast_path_ready=True)
+        service.get_fast_soup.return_value = blocked
+        service.get_soup.return_value = expected
+        crawler._scrapling = service
+        self.addCleanup(crawler.close)
+
+        result = crawler._fetch_soup(
+            "https://example.com/chapter",
+            required_selector=".txtnav",
+            min_text_length=100,
+        )
+
+        self.assertIs(result, expected)
+        service.invalidate_fast_path.assert_called_once()
+        service.get_soup.assert_called_once_with("https://example.com/chapter")
+        self.assertEqual(crawler._rate_limiter.current_workers, 2)
+
+    def test_small_request_uses_single_browser_fallback_session(self):
+        crawler = Shuba69ScraplingCrawler()
+        crawler.initialize()
+        crawler.set_chapter_request_limit(3)
+        service = crawler.scrapling
+        self.addCleanup(crawler.close)
+
+        self.assertTrue(crawler._low_latency_mode)
+        self.assertEqual(service._max_sessions, 1)
+
+    def test_large_request_keeps_adaptive_browser_pool(self):
+        crawler = Shuba69ScraplingCrawler()
+        crawler.initialize()
+        crawler.set_chapter_request_limit(10)
+        service = crawler.scrapling
+        self.addCleanup(crawler.close)
+
+        self.assertFalse(crawler._low_latency_mode)
+        self.assertEqual(service._max_sessions, 10)
+
     def test_book_id_accepts_detail_catalog_and_chapter_urls(self):
         cases = {
             "https://www.69shuba.com/book/48273.htm": "48273",
@@ -170,3 +350,11 @@ class Shuba69ParsingTest(TestCase):
         self.assertEqual(crawler.novel_cover, "https://www.69shuba.com/cover.jpg")
         self.assertEqual(crawler.novel_synopsis, "第一行\n第二行")
         self.assertEqual(crawler.novel_tags, ["修真武侠"])
+
+    def test_legitimate_short_chapter_is_not_rejected(self):
+        crawler = Shuba69ScraplingCrawler()
+        soup = PageSoup.create('<div class="txtnav">' + "临时请假，明日恢复更新。" * 3 + "</div>")
+
+        body = crawler._extract_chapter_body(soup)
+
+        self.assertIn("临时请假", body)

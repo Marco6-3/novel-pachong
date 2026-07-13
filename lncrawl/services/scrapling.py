@@ -7,11 +7,15 @@ from dataclasses import dataclass
 import logging
 from queue import Queue
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from lncrawl.core.soup import PageSoup
 
 logger = logging.getLogger(__name__)
+
+
+class FastPathRejected(ConnectionError):
+    """The lightweight transport was blocked or returned a challenge page."""
 
 
 @dataclass
@@ -39,6 +43,12 @@ class ScraplingService:
         self._affinity: Dict[int, int] = {}
         self._next_worker = 0
         self._start_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._browser_headers: Dict[str, str] = {}
+        self._browser_cookies: Dict[str, str] = {}
+        self._browser_state_version = 0
+        self._fast_local = threading.local()
+        self._fast_sessions: Dict[int, object] = {}
         self._started = False
         self._closed = False
 
@@ -51,6 +61,49 @@ class ScraplingService:
             return True
         except ImportError:
             return False
+
+    @property
+    def fast_path_ready(self) -> bool:
+        """Whether a browser request has supplied reusable HTTP identity state."""
+        with self._state_lock:
+            return bool(self._browser_headers)
+
+    @staticmethod
+    def _is_challenge(content: Union[str, bytes]) -> bool:
+        markers = (
+            "just a moment",
+            "cf-chl-",
+            "enable javascript and cookies to continue",
+        )
+        if isinstance(content, bytes):
+            sample = content[:10000].lower()
+            return any(marker.encode() in sample for marker in markers)
+        sample = content[:5000].lower()
+        return any(marker in sample for marker in markers)
+
+    def _capture_browser_state(self, response) -> None:
+        headers = {
+            str(key): str(value)
+            for key, value in dict(getattr(response, "request_headers", {}) or {}).items()
+            if str(key).lower() not in {"content-length", "cookie", "host"}
+        }
+        cookies = {}
+        for cookie in getattr(response, "cookies", ()) or ():
+            if isinstance(cookie, dict) and cookie.get("name"):
+                cookies[str(cookie["name"])] = str(cookie.get("value", ""))
+        if not headers:
+            return
+        with self._state_lock:
+            self._browser_headers = headers
+            self._browser_cookies = cookies
+            self._browser_state_version += 1
+
+    def invalidate_fast_path(self) -> None:
+        """Discard browser identity after a challenge or invalid fast response."""
+        with self._state_lock:
+            self._browser_headers.clear()
+            self._browser_cookies.clear()
+            self._browser_state_version += 1
 
     def _ensure_workers(self) -> None:
         if self._closed:
@@ -119,15 +172,7 @@ class ScraplingService:
                     logger.debug("Scrapling GET: %s", job.url)
                     response = session.fetch(job.url)
                     html = response.html_content
-                    challenge_text = html[:5000].lower()
-                    if response.status == 403 or any(
-                        marker in challenge_text
-                        for marker in (
-                            "just a moment",
-                            "cf-chl-",
-                            "enable javascript and cookies to continue",
-                        )
-                    ):
+                    if response.status == 403 or self._is_challenge(html):
                         logger.info(
                             "Cloudflare challenge detected for %s; invoking solver", job.url
                         )
@@ -137,6 +182,7 @@ class ScraplingService:
                         raise ConnectionError(
                             f"Scrapling request failed with status {response.status}: {job.url}"
                         )
+                    self._capture_browser_state(response)
                     job.future.set_result(html)
                 except BaseException as exc:
                     if job is not None and not job.future.done():
@@ -184,6 +230,58 @@ class ScraplingService:
         html = self.get_html(url, headless=headless)
         return PageSoup.create(html, parser=parser or "lxml")
 
+    def get_fast_content(self, url: str, timeout: float = 20.0) -> bytes:
+        """Reuse browser identity with curl-cffi for a low-latency HTTP request.
+
+        A successful browser fetch must happen first.  Callers should fall back
+        to :meth:`get_html` if the identity expires or the site challenges this
+        lightweight request.
+        """
+        from curl_cffi import requests as curl_requests
+
+        return self._request_fast_thread_local(curl_requests, url, timeout)
+
+    def _browser_identity(self):
+        with self._state_lock:
+            headers = dict(self._browser_headers)
+            cookies = dict(self._browser_cookies)
+            state_version = self._browser_state_version
+        if not headers:
+            raise RuntimeError("No browser identity is available for the fast path")
+        return headers, cookies, state_version
+
+    def _request_fast_thread_local(self, curl_requests, url: str, timeout: float) -> bytes:
+        headers, cookies, state_version = self._browser_identity()
+        session = getattr(self._fast_local, "session", None)
+        if session is None or getattr(self._fast_local, "state_version", None) != state_version:
+            if session is not None:
+                session.close()
+            session = curl_requests.Session(impersonate="chrome")
+            self._fast_local.session = session
+            self._fast_local.state_version = state_version
+            with self._state_lock:
+                self._fast_sessions[threading.get_ident()] = session
+        return self._perform_fast_request(session, url, headers, cookies, timeout)
+
+    def _perform_fast_request(self, session, url, headers, cookies, timeout) -> bytes:
+        response = session.get(
+            url,
+            headers=headers,
+            cookies=cookies,
+            timeout=timeout,
+        )
+        if response.status_code >= 400 or self._is_challenge(response.content):
+            self.invalidate_fast_path()
+            raise FastPathRejected(
+                f"Fast HTTP request was challenged with status {response.status_code}: {url}"
+            )
+        return response.content
+
+    def get_fast_soup(self, url: str, encoding=None, parser=None, timeout: float = 20.0):
+        """Fetch using reusable browser identity and return a parsed PageSoup."""
+        content = self.get_fast_content(url, timeout=timeout)
+        return PageSoup.create(content, encoding=encoding, parser=parser or "lxml")
+
     def close(self) -> None:
         """Drain queued work and close every browser on its owner thread."""
         with self._start_lock:
@@ -199,4 +297,13 @@ class ScraplingService:
 
         self._threads.clear()
         self._affinity.clear()
+        with self._state_lock:
+            fast_sessions = list(self._fast_sessions.values())
+            self._fast_sessions.clear()
+        for fast_session in fast_sessions:
+            try:
+                fast_session.close()
+            except Exception:
+                logger.debug("Failed to close curl-cffi session", exc_info=True)
+        self.invalidate_fast_path()
         logger.info("Scrapling service closed")

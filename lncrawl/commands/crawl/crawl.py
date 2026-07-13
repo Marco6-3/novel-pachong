@@ -86,6 +86,7 @@ def crawl(
     # init crawler
     try:
         crawler = ctx.sources.init_crawler(url)
+        crawler.set_chapter_request_limit(range_last or range_first)
         can_login = getattr(crawler, "can_login", False)
     except ServerError as e:
         print(f"[red]{e.format(True)}[/red]")

@@ -62,10 +62,17 @@ class Crawler(ABC):
         self.cleaner = TextCleaner()
         self.taskman = TaskManager(workers=workers)
         self.scraper = Scraper(origin=origin, parser=parser)
+        self.requested_chapter_count: Optional[int] = None
 
     def close(self) -> None:
         self.scraper.close()
         self.taskman.close()
+
+    def set_chapter_request_limit(self, count: Optional[int]) -> None:
+        """Provide a best-effort hint for crawlers that optimize small requests."""
+        if count is not None and count < 1:
+            raise ValueError("Chapter request limit must be positive")
+        self.requested_chapter_count = count
 
     # ------------------------------------------------------------------------- #
     # Methods to implement in crawler

@@ -21,6 +21,7 @@ from urllib.parse import urljoin
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
 from lncrawl.core.soup import PageSoup
+from lncrawl.services.scrapling import FastPathRejected
 from lncrawl.utils.anti_bot import AntiBotConfig
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,20 @@ _RETRY_BACKOFF_BASE = 2.0
 # ---------------------------------------------------------------------------
 # Content validation
 # ---------------------------------------------------------------------------
-_MIN_CHAPTER_LENGTH = 100  # minimum cleaned chars to accept as valid
+# Some valid notices / afterwords are intentionally very short. Structural
+# selectors and challenge detection provide the primary anti-soft-block check.
+_MIN_CHAPTER_LENGTH = 20
+_CHAPTER_SELECTORS = (
+    ".txtnav",
+    "#content",
+    ".content",
+    ".chapter-content",
+    ".read-content",
+    "[itemprop='articleBody']",
+    ".chapter_text",
+    ".read_t",
+)
+_CHAPTER_SELECTOR = ", ".join(_CHAPTER_SELECTORS)
 
 # ---------------------------------------------------------------------------
 # Pre-compiled patterns (module-level to avoid re-compilation per chapter)
@@ -254,12 +268,12 @@ class _AdaptiveRateLimiter:
             self._consecutive_successes = 0
             old = self._current_workers
             self._current_workers = max(self._min_workers, self._current_workers // 2)
-            backoff = retry_after or _RATE_LIMIT_COOLDOWN
+            backoff = _RATE_LIMIT_COOLDOWN if retry_after is None else retry_after
             backoff = min(max(0.0, backoff), _BACKOFF_MAX)
             self._backoff_until = max(self._backoff_until, time.monotonic() + backoff)
             if old != self._current_workers:
                 logger.warning(
-                    "429 detected: reducing workers %d -> %d, backing off %.1fs",
+                    "Throttling detected: reducing workers %d -> %d, backing off %.1fs",
                     old,
                     self._current_workers,
                     backoff,
@@ -388,6 +402,11 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
     # -- Scrapling integration --
 
     @property
+    def _low_latency_mode(self) -> bool:
+        count = self.requested_chapter_count
+        return count is not None and count <= 3
+
+    @property
     def scrapling(self):
         """Lazy-init Scrapling service."""
         if not hasattr(self, "_scrapling"):
@@ -396,29 +415,85 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
             try:
                 from lncrawl.services.scrapling import ScraplingService
 
-                self._scrapling = ScraplingService(max_sessions=_MAX_WORKERS)
+                max_sessions = 1 if self._low_latency_mode else _MAX_WORKERS
+                self._scrapling = ScraplingService(max_sessions=max_sessions)
             except Exception:
                 logger.debug("Scrapling service not available")
         return self._scrapling
 
-    def _fetch_soup(self, url: str, encoding: str = "gbk") -> PageSoup:
+    def _fetch_soup(
+        self,
+        url: str,
+        encoding: str = "gbk",
+        required_selector: Optional[str] = None,
+        min_text_length: int = 0,
+    ) -> PageSoup:
         """Fetch URL and return parsed soup.
 
         Tries Scrapling first (for Cloudflare bypass), falls back to normal
-        scraper. Circuit breaker prevents hammering a broken path.
+        scraper. Once the browser has established a valid identity, both small
+        and bulk downloads use pooled curl-cffi sessions for the fast path.
+        Circuit breaker prevents hammering a broken path.
         """
-        # Try Scrapling if available and enabled
-        if self.scrapling and self.scrapling.enabled and self._circuit_breaker.is_available:
+        service = self.scrapling
+        if service and service.enabled and self._circuit_breaker.is_available:
+            if service.fast_path_ready:
+                try:
+                    soup = service.get_fast_soup(url, encoding=encoding)
+                    self._validate_expected_content(
+                        soup,
+                        url,
+                        required_selector=required_selector,
+                        min_text_length=min_text_length,
+                    )
+                    self._circuit_breaker.record_success()
+                    return soup
+                except FastPathRejected as exc:
+                    # A 200 response can still be a soft block. Reduce pressure,
+                    # discard the stale identity and refresh it in the browser.
+                    service.invalidate_fast_path()
+                    self._rate_limiter.record_rate_limit(retry_after=0.5)
+                    logger.info("Fast HTTP path rejected for %s: %s", url, exc)
+                except Exception as exc:
+                    logger.debug("Fast HTTP path rejected for %s: %s", url, exc)
             try:
-                soup = self.scrapling.get_soup(url)
+                soup = service.get_soup(url)
+                self._validate_expected_content(
+                    soup,
+                    url,
+                    required_selector=required_selector,
+                    min_text_length=min_text_length,
+                )
                 self._circuit_breaker.record_success()
                 return soup
+            except FastPathRejected as exc:
+                service.invalidate_fast_path()
+                logger.warning("Browser response rejected for %s: %s", url, exc)
+                self._circuit_breaker.record_failure()
             except Exception as e:
                 logger.warning("Scrapling failed for %s, falling back: %s", url, e)
                 self._circuit_breaker.record_failure()
 
         # Fallback to normal scraper
         return self.get_soup(url, encoding=encoding)
+
+    @staticmethod
+    def _validate_expected_content(
+        soup: PageSoup,
+        url: str,
+        required_selector: Optional[str],
+        min_text_length: int,
+    ) -> None:
+        """Reject HTTP-200 soft blocks before they reach chapter retries."""
+        if not required_selector:
+            return
+
+        target = soup.select_one(required_selector)
+        text_length = len(target.get_text(" ", strip=True)) if target else 0
+        if target and text_length >= min_text_length:
+            return
+
+        raise FastPathRejected(f"Response is missing expected content ({text_length} chars): {url}")
 
     # -- Search --
 
@@ -495,11 +570,17 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
 
         detail_soup = None
         try:
-            detail_soup = self._fetch_soup(detail_url)
+            detail_soup = self._fetch_soup(
+                detail_url,
+                required_selector="div.booknav2 h1, h1",
+            )
         except Exception as exc:
             logger.warning("Could not fetch novel detail page %s: %s", detail_url, exc)
 
-        catalog_soup = self._fetch_soup(chapter_list_url)
+        catalog_soup = self._fetch_soup(
+            chapter_list_url,
+            required_selector="a[href*='/txt/']",
+        )
         self._parse_metadata(detail_soup or catalog_soup, book_id)
         self._parse_chapters(catalog_soup, book_id)
         logger.info("Found %d chapters for '%s'", len(self.chapters), self.novel_title)
@@ -598,7 +679,11 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
                     time.sleep(delay)
 
                 with self._rate_limiter.request_slot():
-                    soup = self._fetch_soup(chapter.url)
+                    soup = self._fetch_soup(
+                        chapter.url,
+                        required_selector=_CHAPTER_SELECTOR,
+                        min_text_length=_MIN_CHAPTER_LENGTH,
+                    )
                 body = self._extract_chapter_body(soup)
 
                 if body:
@@ -707,18 +792,7 @@ class Shuba69ScraplingCrawler(LegacyCrawler):
         Tries known selectors in priority order, then falls back to the
         largest text block.
         """
-        selectors = [
-            ".txtnav",
-            "#content",
-            ".content",
-            ".chapter-content",
-            ".read-content",
-            "[itemprop='articleBody']",
-            ".chapter_text",
-            ".read_t",
-        ]
-
-        for selector in selectors:
+        for selector in _CHAPTER_SELECTORS:
             content = soup.select_one(selector)
             if not content:
                 continue
