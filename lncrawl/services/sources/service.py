@@ -185,7 +185,7 @@ class Sources:
                     has_manga is None or item.has_manga == has_manga,
                     can_login is None or item.can_login == can_login,
                     can_search is None or item.can_search == can_search,
-                    include_rejected or item.is_disabled,
+                    include_rejected or not item.is_disabled,
                 ]
             )
         ]
